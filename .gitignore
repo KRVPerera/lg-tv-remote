@@ -1,0 +1,7 @@
+# Private: your TV's address and pairing key
+scripts/lg-tv-key*.json
+!scripts/lg-tv-key.example.json
+
+# Made by remote/build.ps1
+remote/bin/
+remote/winlibs/
