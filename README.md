@@ -65,13 +65,20 @@ The same controls also work from a terminal through PowerShell scripts.
 
 ### Features
 
-- **Power** button that switches between On and Off, and shows whether the TV is on
+- **Finds your TV** on the home network and pairs with it
+- **Several TVs:** name them and switch between them from the main screen
+- **Power** button that switches between On and Off
+- The TV's name and whether it is on, in the window and in the title bar
 - Arrows, OK, Back and Home
 - Volume and mute, with the current level
 - Play, pause and stop
 - HDMI 1 to 4
 - Shortcuts for YouTube, Netflix, Plex, Disney+, HBO Max and Prime Video
 - Typing into a search box on the TV from the laptop's keyboard
+
+<div align="center">
+  <img src="images/tv-menu.png" alt="The TV menu, with two saved TVs and the Find my TV button" width="260">
+</div>
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -86,11 +93,14 @@ flowchart LR
 
     settings --> app
     settings --> scripts
+    app -- "Find: SSDP search" --> tv
     app -- "Commands: secure WebSocket, port 3001" --> tv
     app -- "Turn on: Wake-on-LAN, UDP port 9" --> tv
     scripts -- "The same two ways" --> tv
 ```
 
+- **Find my TV** asks the network which LG TVs are there. If the router gives a saved TV a new address,
+  this also finds it again.
 - Commands use the TV's own **SSAP** messages over a secure WebSocket.
 - Arrows, OK, Back and Home travel over a second connection that the TV hands out.
 - A TV that is off can't take commands, so the On button sends a **Wake-on-LAN** signal instead.
@@ -100,7 +110,7 @@ flowchart LR
 
 ### Security
 
-- The TV's address and pairing key are kept in `scripts/lg-tv-key.json`, never in the code.
+- The addresses and pairing keys of your TVs are kept in `scripts/lg-tv-key.json`, never in the code.
 - Git ignores that file. **Keep it private:** the key lets a device on your network control the TV.
 - The connection is encrypted, but the TV's certificate is not checked. Use this on a network you trust.
 
@@ -134,39 +144,37 @@ To turn the TV on from the app, the TV must allow being turned on over the netwo
    cd lg-tv-remote
    ```
 
-2. Pair with the TV while it is on, and accept the message on its screen
-
-   ```powershell
-   .\scripts\pair-tv.ps1 -Ip <your TV's address>
-   ```
-
-   This saves the TV's details in `scripts/lg-tv-key.json`.
-   [`lg-tv-key.example.json`](scripts/lg-tv-key.example.json) shows what the file looks like.
-
-3. Build the app. Add `-Odin <folder>` if Odin isn't in `D:\Odin`
+2. Build the app. Add `-Odin <folder>` if Odin isn't in `D:\Odin`
 
    ```powershell
    .\remote\build.ps1
    ```
 
-4. Run it
+3. Run it
 
    ```powershell
    .\remote\bin\tv-remote.exe
    ```
 
+4. With the TV on, click **Find my TV**, then **Pair**, and accept the message on the TV.
+   If your TV isn't found, type its address instead.
+
+The TVs are saved in `scripts/lg-tv-key.json`.
+[`lg-tv-key.example.json`](scripts/lg-tv-key.example.json) shows what the file looks like.
+To pair without the app, run `.\scripts\pair-tv.ps1 -Ip <your TV's address>`.
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
 ## Usage
 
-The line at the top of the window says what the TV is doing:
+The top of the window shows which TV you are using and what it is doing. Click it to switch, rename, remove or add TVs.
 
-| Dot | Status | Power button |
+| Icon | Status | Power button |
 |---|---|---|
 | 🟢 | Connected - TV on | **Off** (click again on "Sure?") |
 | ⚪ | Not connected - TV off | **On** |
 | ⚪ | TV off or not reachable | **On** |
 | 🟠 | Turning on... | **...** |
+| 🔴 | Needs pairing: click here | **...** |
 
 ### Keyboard shortcuts
 
@@ -180,6 +188,8 @@ These work when you are not typing in the text box.
 | Home | Home |
 
 ### From a terminal
+
+The scripts control the TV that is selected in the app.
 
 ```powershell
 .\scripts\tv.ps1 status
@@ -211,7 +221,10 @@ These work when you are not typing in the text box.
 | Path | What it is |
 |---|---|
 | [`remote/main.odin`](remote/main.odin) | The window and its buttons |
+| [`remote/menu.odin`](remote/menu.odin) | The TV menu |
 | [`remote/tv.odin`](remote/tv.odin) | The connection to the TV |
+| [`remote/find.odin`](remote/find.odin) | Finds TVs and pairs with them |
+| [`remote/tvs.odin`](remote/tvs.odin) | The saved TVs |
 | [`remote/build.ps1`](remote/build.ps1) | Builds the app |
 | [`scripts/tv.ps1`](scripts/tv.ps1) | Everyday controls from a terminal |
 | [`scripts/pair-tv.ps1`](scripts/pair-tv.ps1) | Pairs with the TV |

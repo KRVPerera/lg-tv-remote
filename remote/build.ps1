@@ -16,7 +16,7 @@ $tools = "$vc\bin\Hostx64\x64"
 $sdk = "$PSScriptRoot\winlibs"; $ver = '10.0.0.0'
 $um = "$sdk\Lib\$ver\um\x64"
 New-Item -ItemType Directory -Force $um, "$sdk\Lib\$ver\ucrt\x64", "$sdk\bin\$ver\x64", "$PSScriptRoot\bin" | Out-Null
-$dlls = 'kernel32','user32','gdi32','shell32','winmm','winhttp','ntdll','advapi32','bcrypt','ole32','userenv','dbghelp','ws2_32','shlwapi'
+$dlls = 'kernel32','user32','gdi32','shell32','winmm','winhttp','ntdll','advapi32','bcrypt','ole32','userenv','dbghelp','ws2_32','shlwapi','iphlpapi'
 $dlls | Where-Object { -not (Test-Path "$um\$_.lib") } | ForEach-Object -ThrottleLimit 4 -Parallel {
   $names = & "$using:tools\dumpbin.exe" /nologo /exports "$env:WINDIR\System32\$_.dll" | ForEach-Object {
     if ($_ -match '^\s+\d+\s+[0-9A-F]+\s+(?:[0-9A-F]{8}\s+)?([A-Za-z_?@][^\s]*)') { $Matches[1] }

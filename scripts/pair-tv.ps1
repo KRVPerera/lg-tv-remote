@@ -29,7 +29,10 @@ try {
     if($m.type -eq 'registered'){
       $mac=(Get-NetNeighbor -IPAddress $Ip -ErrorAction SilentlyContinue | Select-Object -First 1).LinkLayerAddress
       if (-not $mac -and $saved.ip -eq $Ip) { $mac=$saved.mac }
-      @{ip=$Ip;mac=$mac;clientKey=$m.payload.'client-key'} | ConvertTo-Json | Set-Content $keyFile
+      # This TV becomes the current one; the others that the app saved are kept.
+      $all=@($saved | Where-Object ip | Select-Object name,ip,mac,clientKey) + @($saved.others | Where-Object ip)
+      $same={ $_.ip -eq $Ip -or ($mac -and $_.mac -eq $mac) }
+      [ordered]@{name=($all | Where-Object $same | Select-Object -First 1).name;ip=$Ip;mac=$mac;clientKey=$m.payload.'client-key';others=@($all | Where-Object { -not (& $same) })} | ConvertTo-Json | Set-Content $keyFile
       "PAIRED; key saved"; exit 0
     } elseif($m.type -eq 'error'){ "TV error: $($m.error)"; exit 1 }
     else { "TV response: type=$($m.type) pairingType=$($m.payload.pairingType)" }

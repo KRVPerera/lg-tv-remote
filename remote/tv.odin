@@ -33,17 +33,13 @@ TV_PORT :: 3001
 WAKE_PORT :: 9
 WAKE_WAIT :: 20 * time.Second // how long to show "Turning on..."
 
-Config :: struct {
-	ip:        string,
-	clientKey: string,
-	mac:       string, // needed to turn the TV on
-}
 
 Command_Kind :: enum {
 	Request,
 	Button,
 	Power_Off,
 	Wake,
+	Select, // switch to another TV
 }
 
 Power :: enum {
@@ -57,6 +53,8 @@ Command :: struct {
 	kind:    Command_Kind,
 	target:  string, // address for Request, button name for Button
 	payload: string,
+	tv:      TV, // for Select
+	turn:    int,
 }
 
 // What the window shows. Plain data, so it can be copied under the lock.
@@ -77,12 +75,15 @@ Shared :: struct {
 	cond:  sync.Cond,
 	queue: [dynamic]Command,
 	view:  View,
+	turn:  int, // goes up when another TV is chosen
 }
 
 shared: Shared
-config: Config
+config: TV // the TV in use; belongs to the background thread
 selftest: bool
-wake_until: time.Tick // only used by the background thread
+wake_until: time.Tick // only used by the background thread, like the next two
+worker_turn: int // out of date while the thread still works with the previous TV
+needs_pairing: bool // stops it from asking the TV again and again
 
 Socket :: struct {
 	session, connection, handle: win.HINTERNET,
@@ -93,10 +94,29 @@ Socket :: struct {
 push :: proc(kind: Command_Kind, target: string, payload := "{}") {
 	sync.mutex_lock(&shared.mutex)
 	if len(shared.queue) < 32 {
-		append(&shared.queue, Command{kind, strings.clone(target), strings.clone(payload)})
+		append(&shared.queue, Command{kind = kind, target = strings.clone(target), payload = strings.clone(payload)})
 	}
 	sync.mutex_unlock(&shared.mutex)
 	sync.cond_signal(&shared.cond)
+}
+
+// Switches to a TV, or to none at all. Commands meant for the last one are dropped.
+select_tv :: proc(tv: TV) {
+	sync.mutex_lock(&shared.mutex)
+	for c in shared.queue do free_command(c)
+	clear(&shared.queue)
+	shared.turn += 1
+	shared.view = {}
+	shared.view.status_len = copy(shared.view.status[:], tv.ip == "" ? "Not set up yet" : "Connecting...")
+	append(&shared.queue, Command{kind = .Select, tv = clone_tv(tv), turn = shared.turn})
+	sync.mutex_unlock(&shared.mutex)
+	sync.cond_signal(&shared.cond)
+}
+
+free_command :: proc(c: Command) {
+	delete(c.target)
+	delete(c.payload)
+	free_tv(c.tv)
 }
 
 get_view :: proc() -> View {
@@ -116,6 +136,7 @@ set_status :: proc(connected: bool, text: string, power: Power) {
 	if power == .Off && waking() do power = .Turning_On
 	sync.mutex_lock(&shared.mutex)
 	defer sync.mutex_unlock(&shared.mutex)
+	if worker_turn != shared.turn do return
 	shared.view.connected = connected
 	shared.view.power = power
 	shared.view.status_len = copy(shared.view.status[:], text)
@@ -201,12 +222,12 @@ socket_close :: proc(s: ^Socket) {
 	s^ = {}
 }
 
-socket_open :: proc(host: string, path: string) -> (s: Socket, ok: bool) {
+socket_open :: proc(host: string, path: string, receive_timeout: i32 = 8000) -> (s: Socket, ok: bool) {
 	defer if !ok do socket_close(&s)
 
 	s.session = win.WinHttpOpen(nil, win.WINHTTP_ACCESS_TYPE_NO_PROXY, nil, nil, 0)
 	if s.session == nil do return
-	WinHttpSetTimeouts(s.session, 4000, 4000, 4000, 8000)
+	WinHttpSetTimeouts(s.session, 4000, 4000, 4000, receive_timeout)
 	s.connection = win.WinHttpConnect(s.session, win.utf8_to_wstring(host), TV_PORT, 0)
 	if s.connection == nil do return
 
@@ -284,7 +305,8 @@ connect :: proc(s: ^Socket) -> bool {
 			}
 			if field_string(message, "type") == "error" || field_string(field(message, "payload"), "pairingType") != "" {
 				socket_close(s)
-				set_status(false, "TV needs pairing: run pair-tv.ps1", .On)
+				needs_pairing = true
+				set_status(false, "Needs pairing: click here", .Unknown)
 				return false
 			}
 		}
@@ -366,6 +388,7 @@ refresh :: proc(s: ^Socket) -> bool {
 
 	sync.mutex_lock(&shared.mutex)
 	defer sync.mutex_unlock(&shared.mutex)
+	if worker_turn != shared.turn do return true
 	shared.view.power = power
 	if verr == "" {
 		levels := field(volume, "volumeStatus")
@@ -385,7 +408,7 @@ run_command :: proc(s, pointer: ^Socket, c: Command) -> bool {
 	switch c.kind {
 	case .Button:
 		error, alive = press(s, pointer, c.target)
-	case .Wake: // handled by the worker, which needs no connection for it
+	case .Wake, .Select: // handled by the worker, which needs no connection for them
 		return true
 	case .Request, .Power_Off:
 		_, error, alive = request(s, c.target, c.payload)
@@ -422,9 +445,23 @@ worker :: proc() {
 		sync.mutex_unlock(&shared.mutex)
 		first = false
 
+		if has_command && command.kind == .Select {
+			has_command = false
+			socket_close(&s)
+			socket_close(&pointer)
+			free_tv(config)
+			config = command.tv
+			worker_turn = command.turn
+			wake_until = {}
+			needs_pairing = false
+		}
+		if config.ip == "" || needs_pairing {
+			if has_command do free_command(command)
+			continue
+		}
+
 		if has_command && command.kind == .Wake {
-			delete(command.target)
-			delete(command.payload)
+			free_command(command)
 			has_command = false
 			// Any connection from before standby is stale.
 			socket_close(&s)
@@ -438,10 +475,7 @@ worker :: proc() {
 		}
 
 		if s.handle == nil && !connect(&s) {
-			if has_command {
-				delete(command.target)
-				delete(command.payload)
-			}
+			if has_command do free_command(command)
 			continue
 		}
 
@@ -456,15 +490,14 @@ worker :: proc() {
 				socket_close(&pointer)
 				if connect(&s) do alive = run_command(&s, &pointer, command)
 			}
-			delete(command.target)
-			delete(command.payload)
+			free_command(command)
 		}
 
 		if alive && !more do alive = refresh(&s)
 		if alive && selftest && pointer.handle == nil {
 			error, _ := pointer_open(&s, &pointer) // connects, presses nothing
 			sync.mutex_lock(&shared.mutex)
-			shared.view.pointer_ready = error == "" && pointer.handle != nil
+			if worker_turn == shared.turn do shared.view.pointer_ready = error == "" && pointer.handle != nil
 			sync.mutex_unlock(&shared.mutex)
 		}
 		if !alive {

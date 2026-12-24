@@ -1,5 +1,7 @@
 {
+  "name": "Living room",
   "ip": "192.168.1.50",
   "mac": "AA-BB-CC-DD-EE-FF",
-  "clientKey": "filled in by pair-tv.ps1"
+  "clientKey": "filled in when pairing",
+  "others": []
 }

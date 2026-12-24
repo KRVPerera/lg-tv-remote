@@ -8,7 +8,6 @@ import "core:fmt"
 import "core:os"
 import "core:strings"
 import "core:thread"
-import "core:unicode/utf8"
 import rl "vendor:raylib"
 
 WIDTH :: 400
@@ -86,17 +85,79 @@ section :: proc(text: string, y: f32) {
 	draw_text(text, MARGIN, y, 15, MUTED_TEXT)
 }
 
-load_config :: proc() -> (ok: bool) {
-	dir, dir_err := os.get_executable_directory(context.temp_allocator)
-	if dir_err != nil do return false
-	for relative in ([?]string{"../../scripts/lg-tv-key.json", "lg-tv-key.json"}) {
-		path := fmt.tprintf("%s/%s", dir, relative)
-		data, err := os.read_entire_file(path, context.allocator)
-		if err != nil do continue
-		defer delete(data)
-		if json.unmarshal(data, &config) == nil && config.ip != "" && config.clientKey != "" do return true
+draw_remote :: proc(view: ^View, type_field: ^Field) {
+	// Arrows and OK
+	if arrow_button(160, 86, 80, 56, 0, -1) do push(.Button, "UP")
+	if arrow_button(70, 150, 80, 56, -1, 0) do push(.Button, "LEFT")
+	if button(160, 150, 80, 56, "OK", ACCENT) do push(.Button, "ENTER")
+	if arrow_button(250, 150, 80, 56, 1, 0) do push(.Button, "RIGHT")
+	if arrow_button(160, 214, 80, 56, 0, 1) do push(.Button, "DOWN")
+	if button(MARGIN, 284, 175, 46, "Back") do push(.Button, "BACK")
+	if button(205, 284, 175, 46, "Home") do push(.Button, "HOME")
+
+	// Volume
+	section("Volume", 344)
+	if button(MARGIN, 366, 80, 46, "-") do push(.Request, "audio/volumeDown")
+	level := view.muted ? "Muted" : fmt.tprintf("%d", view.volume)
+	if !view.connected do level = "--"
+	draw_text(level, 155 - text_width(level, 24) / 2, 377, 24)
+	if button(210, 366, 80, 46, "+") do push(.Request, "audio/volumeUp")
+	if button(300, 366, 80, 46, view.muted ? "Unmute" : "Mute") {
+		push(.Request, "audio/setMute", view.muted ? `{"mute":false}` : `{"mute":true}`)
 	}
-	return false
+
+	// Playback
+	section("Playback", 426)
+	if button(MARGIN, 448, 113, 46, "Play") do push(.Request, "media.controls/play")
+	if button(143, 448, 114, 46, "Pause") do push(.Request, "media.controls/pause")
+	if button(267, 448, 113, 46, "Stop") do push(.Request, "media.controls/stop")
+
+	// Inputs
+	section("Inputs", 508)
+	for i in 0 ..< 4 {
+		if button(MARGIN + f32(i) * 92, 530, 84, 42, fmt.tprintf("HDMI %d", i + 1)) {
+			push(.Request, "tv/switchInput", fmt.tprintf(`{{"inputId":"HDMI_%d"}}`, i + 1))
+		}
+	}
+
+	// Apps
+	section("Apps", 584)
+	for app, i in SHORTCUTS {
+		x := MARGIN + f32(i % 3) * 123
+		y := 606 + f32(i / 3) * 48
+		if button(x, y, 114, 42, app.name) do push(.Request, "system.launcher/launch", fmt.tprintf(`{{"id":"%s"}}`, app.id))
+	}
+
+	// Typing into a text box on the TV
+	section("Type on the TV (open a search box there first)", 706)
+	send := text_box(type_field, {MARGIN, 728, 200, 42}, "Click to type", 200)
+	if button(228, 728, 72, 42, "Send", ACCENT) do send = true
+	if button(308, 728, 72, 42, "Enter") do push(.Request, "com.webos.service.ime/sendEnterKey")
+
+	if focus != nil {
+		if rl.IsKeyPressed(.ESCAPE) do focus = nil
+	} else {
+		// Keyboard shortcuts when not typing
+		if rl.IsKeyPressed(.UP) || rl.IsKeyPressedRepeat(.UP) do push(.Button, "UP")
+		if rl.IsKeyPressed(.DOWN) || rl.IsKeyPressedRepeat(.DOWN) do push(.Button, "DOWN")
+		if rl.IsKeyPressed(.LEFT) || rl.IsKeyPressedRepeat(.LEFT) do push(.Button, "LEFT")
+		if rl.IsKeyPressed(.RIGHT) || rl.IsKeyPressedRepeat(.RIGHT) do push(.Button, "RIGHT")
+		if rl.IsKeyPressed(.ENTER) do push(.Button, "ENTER")
+		if rl.IsKeyPressed(.BACKSPACE) || rl.IsKeyPressed(.ESCAPE) do push(.Button, "BACK")
+		if rl.IsKeyPressed(.HOME) do push(.Button, "HOME")
+	}
+
+	if send && len(type_field.text) > 0 {
+		Insert :: struct {
+			text:    string,
+			replace: int,
+		}
+		payload, err := json.marshal(Insert{field_text(type_field), 0}, allocator = context.temp_allocator)
+		if err == nil {
+			push(.Request, "com.webos.service.ime/insertText", string(payload))
+			clear(&type_field.text)
+		}
+	}
 }
 
 main :: proc() {
@@ -117,17 +178,16 @@ main :: proc() {
 	font = rl.LoadFontEx("C:/Windows/Fonts/segoeui.ttf", 38, raw_data(letters[:]), len(letters))
 	rl.SetTextureFilter(font.texture, .BILINEAR)
 
-	if load_config() {
-		set_status(false, "Connecting...", .Unknown)
-		thread.create_and_start(worker)
-	} else {
-		set_status(false, "No saved key: run pair-tv.ps1", .Unknown)
-	}
+	set_window_icon()
+	load_tvs()
+	menu_open = len(tvs) == 0
+	if settings_broken do menu_note = "The saved TV settings could not be read"
+	select_tv(current_tv())
+	thread.create_and_start(worker)
 
-	typed: [dynamic]rune
-	typing := false
+	type_field: Field
 	confirm_off_until: f64 = 0
-
+	title: string
 	for !rl.WindowShouldClose() {
 		free_all(context.temp_allocator)
 		view := get_view()
@@ -135,32 +195,62 @@ main :: proc() {
 		rl.BeginDrawing()
 		rl.ClearBackground(BACKGROUND)
 
-		// Status
+		found := get_finder()
+		update_finder(&found)
+
+		// The TV in use and how it is doing. Clicking it opens the menu.
+		tv := current_tv()
 		status := string(view.status[:view.status_len])
-		dot := view.connected ? rl.GREEN : rl.RED
+		color := view.connected ? rl.GREEN : rl.RED
 		#partial switch view.power {
 		case .On:
 			if status == "Connected" do status = "Connected - TV on"
 		case .Off:
 			if status == "Connected" do status = "Connected - TV off"
-			dot = rl.GRAY
+			color = rl.GRAY
 		case .Turning_On:
 			status = "Turning on..."
-			dot = rl.ORANGE
+			color = rl.ORANGE
 		}
-		rl.DrawCircleV({MARGIN + 6, 32}, 6, dot)
-		draw_text(status, MARGIN + 22, 22, 19)
-		if view.connected && view.power == .On do draw_text(fmt.tprintf("On screen: %s", string(view.app[:view.app_len])), MARGIN + 22, 46, 16, MUTED_TEXT)
+		if tv.ip == "" do color = rl.GRAY
+		name := tv.ip == "" ? "No TV yet" : tv.name
+		if button(MARGIN, 16, 270, 50, "") {
+			if !menu_open {
+				open_menu()
+				if strings.has_prefix(status, "Needs pairing") do menu_note = "Click Find my TV, then Pair again"
+			} else if len(tvs) > 0 {
+				close_menu()
+			}
+		}
+		draw_tv_icon(MARGIN + 12, 27, color)
+		draw_text(fit_text(name, 19, 176), MARGIN + 58, 21, 19)
+		draw_text(fit_text(status, 15, 176), MARGIN + 58, 43, 15, MUTED_TEXT)
+		tip: f32 = menu_open ? -1 : 1
+		middle := rl.Vector2{MARGIN + 250, 41}
+		rl.DrawTriangle(middle + {0, 4 * tip}, middle + {7 * tip, -4 * tip}, middle + {-7 * tip, -4 * tip}, MUTED_TEXT)
+		if !menu_open && view.connected && view.power == .On {
+			draw_text(fmt.tprintf("On screen: %s", string(view.app[:view.app_len])), MARGIN, 68, 14, MUTED_TEXT)
+		}
+
+		// The same in the title bar
+		new_title := tv.ip == "" ? "TV Remote" : fmt.tprintf("%s - %s", name, status)
+		if new_title != title {
+			delete(title)
+			title = strings.clone(new_title)
+			rl.SetWindowTitle(strings.clone_to_cstring(title, context.temp_allocator))
+		}
 
 		// Power: turns the TV on when it is off, and off when it is on.
 		// Turning off needs a second click to confirm.
 		if view.power != .On do confirm_off_until = 0
 		confirming := rl.GetTime() < confirm_off_until
 		if view.power == .Off {
-			if button(300, 20, 80, 42, "On", ACCENT) do push(.Wake, "")
+			if button(300, 16, 80, 50, "On", ACCENT) do push(.Wake, "")
+		} else if tv.ip == "" {
+			// nothing to turn on or off yet
 		} else if view.power != .On {
-			button(300, 20, 80, 42, "...") // not known yet, so it does nothing
-		} else if button(300, 20, 80, 42, confirming ? "Sure?" : "Off", confirming ? DANGER : PANEL) {
+			button(300, 16, 80, 50, "...") // not known yet, so it does nothing
+		} else if button(300, 16, 80, 50, confirming ? "Sure?" : "Off", confirming ? DANGER : PANEL) {
 			if confirming {
 				push(.Power_Off, "system/turnOff")
 				confirm_off_until = 0
@@ -169,97 +259,11 @@ main :: proc() {
 			}
 		}
 
-		// Arrows and OK
-		if arrow_button(160, 86, 80, 56, 0, -1) do push(.Button, "UP")
-		if arrow_button(70, 150, 80, 56, -1, 0) do push(.Button, "LEFT")
-		if button(160, 150, 80, 56, "OK", ACCENT) do push(.Button, "ENTER")
-		if arrow_button(250, 150, 80, 56, 1, 0) do push(.Button, "RIGHT")
-		if arrow_button(160, 214, 80, 56, 0, 1) do push(.Button, "DOWN")
-		if button(MARGIN, 284, 175, 46, "Back") do push(.Button, "BACK")
-		if button(205, 284, 175, 46, "Home") do push(.Button, "HOME")
-
-		// Volume
-		section("Volume", 344)
-		if button(MARGIN, 366, 80, 46, "-") do push(.Request, "audio/volumeDown")
-		level := view.muted ? "Muted" : fmt.tprintf("%d", view.volume)
-		if !view.connected do level = "--"
-		draw_text(level, 155 - text_width(level, 24) / 2, 377, 24)
-		if button(210, 366, 80, 46, "+") do push(.Request, "audio/volumeUp")
-		if button(300, 366, 80, 46, view.muted ? "Unmute" : "Mute") {
-			push(.Request, "audio/setMute", view.muted ? `{"mute":false}` : `{"mute":true}`)
-		}
-
-		// Playback
-		section("Playback", 426)
-		if button(MARGIN, 448, 113, 46, "Play") do push(.Request, "media.controls/play")
-		if button(143, 448, 114, 46, "Pause") do push(.Request, "media.controls/pause")
-		if button(267, 448, 113, 46, "Stop") do push(.Request, "media.controls/stop")
-
-		// Inputs
-		section("Inputs", 508)
-		for i in 0 ..< 4 {
-			if button(MARGIN + f32(i) * 92, 530, 84, 42, fmt.tprintf("HDMI %d", i + 1)) {
-				push(.Request, "tv/switchInput", fmt.tprintf(`{{"inputId":"HDMI_%d"}}`, i + 1))
-			}
-		}
-
-		// Apps
-		section("Apps", 584)
-		for app, i in SHORTCUTS {
-			x := MARGIN + f32(i % 3) * 123
-			y := 606 + f32(i / 3) * 48
-			if button(x, y, 114, 42, app.name) do push(.Request, "system.launcher/launch", fmt.tprintf(`{{"id":"%s"}}`, app.id))
-		}
-
-		// Typing into a text box on the TV
-		section("Type on the TV (open a search box there first)", 706)
-		box := rl.Rectangle{MARGIN, 728, 200, 42}
-		if rl.IsMouseButtonPressed(.LEFT) do typing = rl.CheckCollisionPointRec(rl.GetMousePosition(), box)
-		rl.DrawRectangleRounded(box, 0.2, 8, PANEL)
-		if typing do rl.DrawRectangleRoundedLinesEx(box, 0.2, 8, 2, ACCENT)
-
-		send := button(228, 728, 72, 42, "Send", ACCENT)
-		if button(308, 728, 72, 42, "Enter") do push(.Request, "com.webos.service.ime/sendEnterKey")
-
-		if typing {
-			for r := rl.GetCharPressed(); r != 0; r = rl.GetCharPressed() {
-				if r >= 32 && len(typed) < 200 do append(&typed, r)
-			}
-			if (rl.IsKeyPressed(.BACKSPACE) || rl.IsKeyPressedRepeat(.BACKSPACE)) && len(typed) > 0 do pop(&typed)
-			if rl.IsKeyPressed(.ENTER) do send = true
-			if rl.IsKeyPressed(.ESCAPE) do typing = false
+		if menu_open {
+			draw_menu(&found)
 		} else {
-			// Keyboard shortcuts when not typing
-			if rl.IsKeyPressed(.UP) || rl.IsKeyPressedRepeat(.UP) do push(.Button, "UP")
-			if rl.IsKeyPressed(.DOWN) || rl.IsKeyPressedRepeat(.DOWN) do push(.Button, "DOWN")
-			if rl.IsKeyPressed(.LEFT) || rl.IsKeyPressedRepeat(.LEFT) do push(.Button, "LEFT")
-			if rl.IsKeyPressed(.RIGHT) || rl.IsKeyPressedRepeat(.RIGHT) do push(.Button, "RIGHT")
-			if rl.IsKeyPressed(.ENTER) do push(.Button, "ENTER")
-			if rl.IsKeyPressed(.BACKSPACE) || rl.IsKeyPressed(.ESCAPE) do push(.Button, "BACK")
-			if rl.IsKeyPressed(.HOME) do push(.Button, "HOME")
+			draw_remote(&view, &type_field)
 		}
-
-		text := utf8.runes_to_string(typed[:], context.temp_allocator)
-		if send && len(typed) > 0 {
-			Insert :: struct {
-				text:    string,
-				replace: int,
-			}
-			payload, err := json.marshal(Insert{text, 0}, allocator = context.temp_allocator)
-			if err == nil {
-				push(.Request, "com.webos.service.ime/insertText", string(payload))
-				clear(&typed)
-				text = ""
-			}
-		}
-		rl.BeginScissorMode(i32(box.x) + 8, i32(box.y), i32(box.width) - 16, i32(box.height))
-		if len(text) == 0 && !typing {
-			draw_text("Click to type", box.x + 10, box.y + 11, 19, MUTED_TEXT)
-		} else {
-			shift := max(0, text_width(text, 19) - (box.width - 26))
-			draw_text(typing ? fmt.tprintf("%s|", text) : text, box.x + 10 - shift, box.y + 11, 19)
-		}
-		rl.EndScissorMode()
 
 		done := selftest && (rl.GetTime() > 20 || (view.connected && view.pointer_ready && view.app_len > 0))
 		if done {
