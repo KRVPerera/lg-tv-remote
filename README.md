@@ -4,6 +4,7 @@
 [![raylib][raylib-shield]][raylib-url]
 [![PowerShell][powershell-shield]][powershell-url]
 ![Windows][windows-shield]
+[![MIT License][license-shield]][license-url]
 
 <br />
 <div align="center">
@@ -52,6 +53,7 @@
       </ul>
     </li>
     <li><a href="#project-layout">Project Layout</a></li>
+    <li><a href="#license">License</a></li>
     <li><a href="#acknowledgments">Acknowledgments</a></li>
   </ol>
 </details>
@@ -217,6 +219,15 @@ These work when you are not typing in the text box.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
+## License
+
+Distributed under the MIT License. See [`LICENSE`](LICENSE) for more information.
+
+The pairing request in [`scripts/signed-manifest.json`](scripts/signed-manifest.json) comes from
+[aiowebostv](https://github.com/home-assistant-libs/aiowebostv), which uses the Apache License 2.0.
+
+<p align="right">(<a href="#readme-top">back to top</a>)</p>
+
 ## Acknowledgments
 
 - [aiowebostv](https://github.com/home-assistant-libs/aiowebostv), the source of the signed pairing request
@@ -230,6 +241,8 @@ These work when you are not typing in the text box.
 [raylib-shield]: https://img.shields.io/badge/raylib-graphics-black?style=plastic
 [powershell-shield]: https://img.shields.io/badge/PowerShell-7-5391FE?style=plastic
 [windows-shield]: https://img.shields.io/badge/platform-Windows-0078D4?style=plastic
+[license-shield]: https://img.shields.io/badge/license-MIT-green?style=plastic
+[license-url]: LICENSE
 
 [Odin]: https://img.shields.io/badge/Odin-3882D2?style=for-the-badge
 [odin-url]: https://odin-lang.org
